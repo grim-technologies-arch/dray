@@ -204,7 +204,7 @@ fn update_args(harness: Harness) -> &'static [&'static str] {
         Harness::Codex => &["update"],
         Harness::Pi => &["update", "--self"],
         Harness::Fx => &["upgrade"],
-        Harness::Grok => &["update"],
+        Harness::Grok | Harness::Antigravity => &["update"],
         Harness::OpenCode => &["upgrade"],
         Harness::Other(_) => &[],
     }
@@ -224,7 +224,8 @@ fn command(bin: &std::path::Path) -> Command {
 /// `Err` where the answer could not be read; `Ok(None)` where the agent is
 /// current, not installed, or not Dray's to update.
 async fn check(harness: Harness) -> Result<Option<AgentUpdate>, ()> {
-    if !binpath::agent_installed(harness).await {
+    // Antigravity updates itself. There is no version feed to compare here.
+    if harness == Harness::Antigravity || !binpath::agent_installed(harness).await {
         return Ok(None);
     }
     let bin = binpath::agent_binary(harness).await;

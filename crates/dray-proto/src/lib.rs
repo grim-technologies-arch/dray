@@ -1480,7 +1480,7 @@ pub struct Agent {
     pub login: &'static str,
 }
 
-pub const AGENTS: [Agent; 6] = [
+pub const AGENTS: [Agent; 7] = [
     Agent {
         id: "claude_code",
         name: "Claude Code",
@@ -1534,6 +1534,15 @@ pub const AGENTS: [Agent; 6] = [
         install_windows: "",
         docs: "https://opencode.ai/docs/",
         login: "opencode auth login",
+    },
+    Agent {
+        id: "antigravity",
+        name: "Google Antigravity",
+        bin: "agy",
+        install: "curl -fsSL https://antigravity.google/cli/install.sh | bash",
+        install_windows: "irm https://antigravity.google/cli/install.ps1 | iex",
+        docs: "https://antigravity.google/docs/install?tab=cli",
+        login: "agy acp --login",
     },
 ];
 

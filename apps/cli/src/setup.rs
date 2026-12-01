@@ -15,7 +15,7 @@ use clap::{Args, Subcommand};
 #[derive(Args)]
 pub struct Install {
     /// Install these without asking, which is how a run with no terminal
-    /// installs anything: git, gh, claude_code, codex, pi, fx, grok, opencode, and on
+    /// installs anything: git, gh, claude_code, codex, pi, fx, grok, opencode, antigravity, and on
     /// Linux browser and ffmpeg.
     #[arg(long, alias = "install", value_delimiter = ',', value_name = "TOOL")]
     tools: Vec<String>,
@@ -407,8 +407,14 @@ const HOME_BIN_DIRS: [&str; 6] =
 fn find(bin: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH").unwrap_or_default();
     let home = std::env::home_dir();
+    let agy_dir = if cfg!(windows) && bin == "agy" {
+        std::env::var_os("LOCALAPPDATA").map(|dir| PathBuf::from(dir).join("agy").join("bin"))
+    } else {
+        None
+    };
     std::env::split_paths(&path)
         .chain(home.iter().flat_map(|h| HOME_BIN_DIRS.map(|d| h.join(d))))
+        .chain(agy_dir)
         .flat_map(|dir| EXE_SUFFIXES.map(|suffix| dir.join(format!("{bin}{suffix}"))))
         .find(|p| p.metadata().is_ok_and(|m| m.is_file() && executable(&m)))
 }

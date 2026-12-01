@@ -569,6 +569,7 @@ async fn list_models(sink: Sink, harness: Option<harness::Harness>) -> Vec<Model
         }
         harness::Harness::Grok => harness::grok::models::list().await,
         harness::Harness::OpenCode => harness::opencode::models::list().await,
+        harness::Harness::Antigravity => harness::antigravity::models().await,
         harness::Harness::Codex => harness::codex::models::list().await,
         harness::Harness::ClaudeCode => harness::claude_code::models::list(&sink).await,
         other => models::models_for(other),
@@ -590,6 +591,7 @@ async fn refresh_models() {
     // asks again.
     harness::grok::models::forget();
     harness::opencode::models::forget();
+    harness::antigravity::forget_models();
     harness::codex::models::forget();
     harness::claude_code::models::forget();
 }
@@ -684,6 +686,7 @@ async fn list_slash_commands(cwd: &str, harness: Harness) -> Result<Vec<SlashCom
         Harness::Grok => harness::grok::commands::list_commands(cwd).await?,
         // grok's shape: the wire's list, cached once a session opens.
         Harness::OpenCode => harness::opencode::commands::list_commands(cwd).await?,
+        Harness::Antigravity => harness::antigravity::commands(cwd),
         Harness::Other(_) => Vec::new(),
     })
 }

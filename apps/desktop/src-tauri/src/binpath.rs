@@ -59,6 +59,7 @@ static GH_PATH: RwLock<Option<Option<PathBuf>>> = RwLock::new(None);
 /// installed `gh` cannot put its own miss back over the answer.
 static GH_GENERATION: AtomicU64 = AtomicU64::new(0);
 static CODEX_PATH: Slot = Slot::new();
+static AGY_PATH: Slot = Slot::new();
 
 /// The `codex` shipped inside the ChatGPT desktop app.
 ///
@@ -113,6 +114,7 @@ pub async fn forget_agent(harness: Harness) {
         Harness::Fx => &FX_PATH,
         Harness::Grok => &GROK_PATH,
         Harness::OpenCode => &OPENCODE_PATH,
+        Harness::Antigravity => &AGY_PATH,
         Harness::Other(_) => return,
     };
     // Waits out a resolve already running, or its pre-install miss lands after this.
@@ -401,6 +403,7 @@ pub async fn agent_binary(harness: Harness) -> PathBuf {
         Harness::Fx => fx().await,
         Harness::Grok => grok().await,
         Harness::OpenCode => opencode().await,
+        Harness::Antigravity => cached(&AGY_PATH, or_bare("agy")).await,
         // A harness only some other build knows. Its own spelling, which is
         // relative and so reads as "not installed" — the refusal has to happen
         // here rather than by falling back to Claude Code, which would run the
@@ -554,6 +557,7 @@ fn known_dirs() -> Vec<PathBuf> {
         // `npm install -g` lands its shims here.
         appdata.map(|a| a.join("npm")),
         local.as_ref().map(|l| l.join("pnpm")),
+        local.as_ref().map(|l| l.join("agy").join("bin")),
         Some(home.join(".bun").join("bin")),
         local.as_ref().map(|l| l.join("Microsoft").join("WinGet").join("Links")),
         // Git for Windows installed for this user alone, for its `sh` as below.

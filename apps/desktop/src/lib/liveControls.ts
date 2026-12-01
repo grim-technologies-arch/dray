@@ -20,6 +20,7 @@ const LIVE: Record<Harness, readonly Control[]> = {
   fx: ["model", "effort", "stance", "fast"],
   codex: [],
   opencode: ["model", "effort"],
+  antigravity: [],
 };
 
 /// Locked while a turn runs where the harness cannot apply the control to the

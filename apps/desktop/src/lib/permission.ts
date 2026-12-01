@@ -36,6 +36,7 @@ const HONOURED: Partial<Record<Harness, ApprovalPolicy[]>> = {
   // Four, as OpenCode permission rules set at spawn: Plan is its `plan` agent,
   // Auto lets edits through and asks for shell and web. No `dontAsk`.
   opencode: ["manual", "auto", "plan", "bypassPermissions"],
+  antigravity: ["manual", "auto", "plan"],
 };
 
 /// The stance a harness actually runs when handed one it does not honour.
@@ -58,6 +59,7 @@ const FALLBACK: Partial<Record<Harness, (mode: ApprovalPolicy) => ApprovalPolicy
   grok: (mode) => (mode === "plan" ? "manual" : "bypassPermissions"),
   // `dontAsk` is the only one missing, and opencode.rs runs it as Auto.
   opencode: () => "auto",
+  antigravity: () => "manual",
 };
 
 /// Whether this harness honours this stance.

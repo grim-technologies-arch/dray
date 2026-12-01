@@ -68,7 +68,12 @@ export default function PermissionSelector({
 }) {
   // Hidden rather than disabled: a dead entry in a four-item menu reads as a
   // bug, where a shorter menu reads as this harness having fewer stances.
-  const modes = MODES.filter((m) => honoursMode(harness, m.id));
+  const modes = MODES.filter((mode) => honoursMode(harness, mode.id)).map((mode) => {
+    if (harness !== "antigravity") return mode;
+    if (mode.id === "manual") return { ...mode, label: "Default" };
+    if (mode.id === "auto") return { ...mode, label: "Accept edits" };
+    return mode;
+  });
   // The stance that will actually be applied, not the one the composer happens
   // to hold. The pref is global and defaults to `auto`, so a reader arriving
   // from Claude Code carries `auto` into a pi session — which honours no such
@@ -84,7 +89,7 @@ export default function PermissionSelector({
   // Closed for good rather than hidden, or it reopens by itself when the turn
   // ends and the lock lifts.
   if (locked && open) setOpen(false);
-  const selected = MODES.find((m) => m.id === stance);
+  const selected = modes.find((mode) => mode.id === stance) ?? MODES.find((mode) => mode.id === stance);
 
   return (
     <DropdownMenu open={open} onOpenChange={(next) => setOpen(next && !locked)}>

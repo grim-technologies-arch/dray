@@ -61,6 +61,7 @@ struct OpeningCall {
 
 /// Per-session state the mapping needs across lines.
 pub struct Mapper {
+    harness: Harness,
     session_id: String,
     seq: Arc<AtomicU64>,
     pub(super) turn_open: bool,
@@ -85,8 +86,9 @@ pub struct Mapper {
 }
 
 impl Mapper {
-    pub fn new(session_id: String, seq: Arc<AtomicU64>) -> Self {
+    pub fn new(harness: Harness, session_id: String, seq: Arc<AtomicU64>) -> Self {
         Self {
+            harness,
             session_id,
             seq,
             turn_open: false,
@@ -143,11 +145,25 @@ impl Mapper {
                 tool_call_id,
                 title,
                 kind,
+                status,
+                raw_input,
             } => {
                 let mut out = self.ensure_turn();
                 out.extend(self.close_open());
                 let name = title.filter(|t| !t.is_empty()).unwrap_or_else(|| kind.name().to_string());
-                self.opening.insert(tool_call_id, OpeningCall { name, kind });
+                self.opening.insert(tool_call_id.clone(), OpeningCall { name, kind });
+                // Antigravity sends the whole input when a call opens.
+                if self.harness == Harness::Antigravity && status == Some(ToolStatus::InProgress) {
+                    out.extend(self.update(OpenCodeUpdate::ToolCallUpdate {
+                        tool_call_id,
+                        status,
+                        kind: None,
+                        raw_input,
+                        locations: Vec::new(),
+                        content: Vec::new(),
+                        raw_output: None,
+                    }));
+                }
                 out
             }
 
@@ -170,6 +186,9 @@ impl Mapper {
                         out.extend(self.close_open());
                         let kind = kind.unwrap_or(call.kind);
                         let mut input = tool_input(raw_input);
+                        if self.harness == Harness::Antigravity {
+                            crate::harness::antigravity::normalize_tool_input(&mut input);
+                        }
                         let tool_type = tool_type(&call.name, kind);
                         // OpenCode 2's `patch` carries patch text, its file
                         // only in `locations`; the row titles itself off
@@ -557,7 +576,7 @@ impl Mapper {
     fn event(&self, payload: AgentEventPayload) -> AgentEvent {
         AgentEvent::mint(
             self.session_id.clone(),
-            Harness::OpenCode,
+            self.harness,
             self.seq.fetch_add(1, Relaxed),
             None,
             None,
@@ -703,7 +722,7 @@ mod tests {
     /// Replays a capture the way the read loop does: updates for the session
     /// the capture opened, then the answer to the last prompt sent.
     fn replay(fixture: &str) -> Vec<AgentEvent> {
-        let mut mapper = Mapper::new("s".into(), Arc::new(AtomicU64::new(0)));
+        let mut mapper = Mapper::new(Harness::OpenCode, "s".into(), Arc::new(AtomicU64::new(0)));
         let mut out = Vec::new();
         let mut session: Option<String> = None;
         let mut prompt_ids = Vec::new();
@@ -898,7 +917,7 @@ mod tests {
     /// session; the retry is the shape its `translate.ts` sends.
     #[test]
     fn opencode_2_compaction_and_retry_markers_draw() {
-        let mut mapper = Mapper::new("s".into(), Arc::new(AtomicU64::new(0)));
+        let mut mapper = Mapper::new(Harness::OpenCode, "s".into(), Arc::new(AtomicU64::new(0)));
         let mut map = |update: Value| {
             let note = super::super::parser::parse_notification(
                 "session/update",
@@ -1056,7 +1075,7 @@ mod tests {
             };
             mapper.map(OpenCodeEvent::Update(note.update));
         }
-        let mut mapper = Mapper::new("s".into(), Arc::new(AtomicU64::new(0)));
+        let mut mapper = Mapper::new(Harness::OpenCode, "s".into(), Arc::new(AtomicU64::new(0)));
         feed(&mut mapper, json!({"sessionUpdate": "tool_call", "toolCallId": "c1", "title": "read",
                                  "kind": "read", "status": "pending", "locations": [], "rawInput": {}}));
         feed(&mut mapper, json!({"sessionUpdate": "tool_call_update", "toolCallId": "c1",

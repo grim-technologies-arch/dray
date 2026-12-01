@@ -357,7 +357,7 @@ pub fn providers_of(harness: Harness) -> Vec<ProviderChoice> {
             .collect(),
         // One credential, so there is nothing to pick between. OpenCode serves
         // dozens of providers and its own login asks which.
-        Harness::ClaudeCode | Harness::Codex | Harness::Grok | Harness::OpenCode | Harness::Other(_) => Vec::new(),
+        Harness::ClaudeCode | Harness::Codex | Harness::Grok | Harness::OpenCode | Harness::Antigravity | Harness::Other(_) => Vec::new(),
     }
 }
 
@@ -497,6 +497,12 @@ fn options(harness: Harness, provider: Option<&str>, headless: bool) -> Vec<Auth
                 Some("For a machine with no browser. Finish the sign-in elsewhere."),
             ),
         ],
+        Harness::Antigravity => vec![option(
+            "oauth",
+            "Google account",
+            Some(harness.login_command()),
+            harness.login_hint(),
+        )],
         // `-p` skips OpenCode's provider picker; without a provider it asks.
         Harness::OpenCode => {
             let command = match provider.filter(|provider| plausible_provider(provider)) {
@@ -517,6 +523,17 @@ async fn probe(harness: Harness, cwd: &str) -> anyhow::Result<Vec<Account>> {
         Harness::Fx => fx(cwd).await,
         Harness::Grok => grok().await,
         Harness::OpenCode => opencode().await,
+        // ACP offers sign-in but exposes no read-only account status.
+        Harness::Antigravity => Ok(vec![Account {
+            provider: None,
+            label: "Google account".into(),
+            state: AccountState::Unknown,
+            auth_type: None,
+            can_sign_out: false,
+            can_change_method: false,
+            signs_in_elsewhere: false,
+            detail: Some("Antigravity manages this sign-in in the terminal.".into()),
+        }]),
         // Nothing to ask: this build cannot name the CLI, let alone drive it.
         Harness::Other(_) => Ok(Vec::new()),
     }
@@ -1603,6 +1620,7 @@ pub async fn sign_out_agent(harness: Harness, provider: Option<String>) -> Resul
             return Ok(());
         }
         Harness::OpenCode => return Err("Sign out in a terminal: opencode auth logout".to_string()),
+        Harness::Antigravity => return Err("Run agy and enter /logout to sign out.".to_string()),
         Harness::Other(_) => return Err("Dray cannot drive that agent.".to_string()),
     };
 
@@ -1708,6 +1726,9 @@ pub async fn run_agent_login(
             let bin = binpath::agent_binary(harness).await;
             command = format!("{} {rest}", crate::apps::sh_quote(&bin.to_string_lossy()));
         }
+    }
+    if harness == Harness::Antigravity {
+        return crate::apps::open_login_terminal(harness, cwd).await;
     }
     crate::apps::run_in_terminal(&command, &cwd).await
 }

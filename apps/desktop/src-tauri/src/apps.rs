@@ -937,6 +937,15 @@ const TERMINAL: &str = "/System/Applications/Utilities/Terminal.app";
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn open_login_terminal(harness: Harness, cwd: String) -> Result<(), String> {
     let binary = crate::binpath::agent_binary(harness).await;
+    #[cfg(windows)]
+    if harness == Harness::Antigravity {
+        let mut command = String::new();
+        if !cwd.is_empty() && std::path::Path::new(&cwd).is_dir() {
+            command.push_str(&format!("Set-Location -LiteralPath '{}'; ", cwd.replace('\'', "''")));
+        }
+        command.push_str(&format!("& '{}' {}", binary.to_string_lossy().replace('\'', "''"), harness.login_args().join(" ")));
+        return run_in_powershell(&command).await;
+    }
     let mut command = sh_quote(&binary.to_string_lossy());
     for arg in harness.login_args() {
         command.push(' ');

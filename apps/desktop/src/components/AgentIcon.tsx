@@ -1,3 +1,4 @@
+import antigravityIcon from "@/assets/antigravity.png";
 import { cn } from "@/lib/utils";
 import type { Harness } from "@/types/events";
 
@@ -132,6 +133,8 @@ export default function AgentIcon({
       // component rather than two: it names xAI's model either way, and a
       // second copy is a second thing to redraw when the logo moves.
       return <GrokIcon className={className} />;
+    case "antigravity":
+      return <img src={antigravityIcon} className={cn("size-5 shrink-0", className)} alt="Google Antigravity" />;
     case "opencode":
       return <OpenCodeIcon className={className} />;
     default:

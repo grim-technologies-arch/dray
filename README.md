@@ -1,8 +1,12 @@
 # Dray
 
 A desktop home for your coding agents. Dray wraps coding-agent CLIs (Claude
-Code, Codex, pi, fx, Grok) in a native chat UI. Run many sessions at once. Each gets
-its own worktree, diff view, PR panel, issue panel and embedded browser.
+Code, Codex, pi, fx, Grok Build, OpenCode, and Google Antigravity) in a native
+chat UI. Run many sessions at once. Each gets its own worktree, diff view, PR
+panel, issue panel and embedded browser.
+
+Install Antigravity CLI (`agy`) and launch Google sign-in from **Settings → Agents**.
+The CLI opens a terminal sign-in flow and keeps the credentials for Dray to reuse.
 
 ## Sponsors
 
@@ -85,8 +89,8 @@ Full licence texts are in [THIRD-PARTY-LICENSES.md](THIRD-PARTY-LICENSES.md).
 [gruvbox](https://github.com/morhetz/gruvbox) (Pavel Pertsev).
 
 **Marks.** The [pi](https://pi.dev) mark is MIT, © Earendil Inc. &
-Contributors. Claude's and OpenAI's are their owners' trademarks and only name
-the agent a session runs on.
+Contributors. Claude's, OpenAI's, and [Google Antigravity's](https://antigravity.google/assets/image/antigravity-logo.png)
+marks identify the agent a session runs on and belong to their respective owners.
 
 **Transcription.** Dictation runs locally on
 [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp) (MIT).

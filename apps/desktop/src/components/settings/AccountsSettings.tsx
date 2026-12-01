@@ -34,7 +34,7 @@ import Spinner from "@/components/ui/spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import SettingsHeaderAction from "@/components/settings/headerAction";
 import { useAgentAccounts, useAuthOptions } from "@/hooks/useAgentAccounts";
-import { useAgentAvailability } from "@/hooks/useAgentAvailability";
+import { rereadAgentAvailability, useAgentAvailability } from "@/hooks/useAgentAvailability";
 import { useCopied } from "@/hooks/useCopied";
 import { setAgentEnabled, useEnabledAgents } from "@/hooks/useEnabledAgents";
 import { setAutoUpdateAgents, useAgentUpdates } from "@/hooks/useAgentUpdates";
@@ -541,38 +541,71 @@ function SignInForm({
 
 /// An agent with no CLI behind it: the one row that is about the machine rather
 /// than about an account.
-function MissingAgent({ agent, server }: { agent: AgentAccounts; server: ServerId }) {
+function MissingAgent({
+  agent,
+  server,
+  onInstalled,
+}: {
+  agent: AgentAccounts;
+  server: ServerId;
+  onInstalled: () => Promise<void>;
+}) {
   const [copied, copy] = useCopied();
+  const [installing, setInstalling] = useState(false);
+  const [installError, setInstallError] = useState<string | null>(null);
   const availability = useAgentAvailability(server)?.find((a) => a.harness === agent.harness);
   const installCommand = availability?.installCommand;
   const docsUrl = availability?.docsUrl;
+  const canInstall = agent.harness === "antigravity" && server === LOCAL && Boolean(installCommand);
+  const install = async () => {
+    setInstalling(true);
+    setInstallError(null);
+    try {
+      await invoke("install_agent", { harness: agent.harness }, LOCAL);
+      rereadAgentAvailability();
+      await onInstalled();
+    } catch (error) {
+      setInstallError(String(error));
+    } finally {
+      setInstalling(false);
+    }
+  };
 
   return (
-    <div className="flex min-h-12 items-center gap-3 p-2">
-      <IconTile dim>
-        <DownloadIcon />
-      </IconTile>
-      <p className="min-w-0 flex-1 truncate text-ui font-medium text-muted-foreground">
-        {/* The plain absence in two words; any other reason (a CLI too old
-            to drive, say) in its own. */}
-        {!availability?.reason || /isn't installed/.test(availability.reason) ? "Not installed" : availability.reason}
-      </p>
-      {installCommand && (
-        <Button
-          variant="secondary"
-          size="sm"
-          onClick={() => void copy(installCommand)}
-        >
-          {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
-          {copied ? "Copied" : "Copy install"}
-        </Button>
-      )}
-      {docsUrl && (
-        <Button variant="ghost" size="sm" onClick={() => void openUrl(docsUrl)}>
-          <ExternalLink className="size-3.5" />
-          Guide
-        </Button>
-      )}
+    <div>
+      <div className="flex min-h-12 items-center gap-3 p-2">
+        <IconTile dim>
+          <DownloadIcon />
+        </IconTile>
+        <p className="min-w-0 flex-1 truncate text-ui font-medium text-muted-foreground">
+          {/* The plain absence in two words; any other reason (a CLI too old
+              to drive, say) in its own. */}
+          {!availability?.reason || /isn't installed/.test(availability.reason) ? "Not installed" : availability.reason}
+        </p>
+        {canInstall && (
+          <Button variant="secondary" size="sm" disabled={installing} onClick={() => void install()}>
+            {installing ? <Spinner /> : <Download className="size-3.5" />}
+            {installing ? "Installing..." : "Install"}
+          </Button>
+        )}
+        {installCommand && (!canInstall || installError) && (
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => void copy(installCommand)}
+          >
+            {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
+            {copied ? "Copied" : "Copy install"}
+          </Button>
+        )}
+        {docsUrl && (
+          <Button variant="ghost" size="sm" onClick={() => void openUrl(docsUrl)}>
+            <ExternalLink className="size-3.5" />
+            Guide
+          </Button>
+        )}
+      </div>
+      {installError && <p role="alert" className="px-2 pb-2 text-ui text-destructive">{installError}</p>}
     </div>
   );
 }
@@ -812,7 +845,7 @@ export default function AccountsSettings({
             >
               {!on ? null : !agent.installed ? (
                 <SettingsCard>
-                  <MissingAgent agent={agent} server={server} />
+                  <MissingAgent agent={agent} server={server} onInstalled={refreshAgents} />
                 </SettingsCard>
               ) : (
                 <SettingsCard>

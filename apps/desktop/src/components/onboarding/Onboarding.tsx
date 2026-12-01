@@ -143,6 +143,7 @@ const DETAIL: Record<SetupState, string> = {
   install: "Install",
   installing: "Installing…",
   signing: "Finish signing in",
+  "confirm-signin": "Continue after sign-in",
   failed: "Install by hand",
 };
 
@@ -163,11 +164,11 @@ function SetupCard({
   wide?: boolean;
   onAct: () => void;
 }) {
-  const actionable = state === "install" || state === "signin" || state === "signing" || state === "failed";
+  const actionable = state === "install" || state === "signin" || state === "signing" || state === "confirm-signin" || state === "failed";
   const Tag = actionable ? "button" : "div";
   const text = (
     <span className="flex min-w-0 flex-col gap-0.5">
-      <span className="truncate text-[17px] leading-6 tracking-[-0.01em] text-white/80">{label}</span>
+      <span className="break-words text-[17px] leading-6 tracking-[-0.01em] text-white/80">{label}</span>
       <span className={cn("text-[13px] leading-[18px]", actionable ? "text-white/70" : "text-white/40")}>{DETAIL[state]}</span>
     </span>
   );
@@ -177,8 +178,8 @@ function SetupCard({
       onClick={actionable ? onAct : undefined}
       title={state === "failed" ? (error ?? undefined) : undefined}
       className={cn(
-        "flex min-w-0 flex-1 basis-0 bg-[#1C1C1C] p-6 text-left",
-        wide ? "h-[96px] items-center gap-5" : "h-[190px] flex-col justify-between",
+        "flex min-w-0 flex-1 basis-0 bg-[#1C1C1C] text-left",
+        wide ? "h-[96px] items-center gap-5 p-6" : "h-[190px] flex-col justify-between p-3 lg:p-5",
         actionable && "cursor-pointer outline-none transition-colors hover:bg-[#242424] focus-visible:bg-[#242424] focus-visible:ring-1 focus-visible:ring-white/40",
       )}
     >
