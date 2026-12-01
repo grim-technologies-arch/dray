@@ -357,7 +357,14 @@ mod capability_tests {
     /// change on a harness whose wire cannot carry it.
     #[test]
     fn only_harnesses_with_an_effort_request_apply_it_in_place() {
-        const IN_PLACE: [Harness; 5] = [Harness::Codex, Harness::Fx, Harness::Grok, Harness::Pi, Harness::OpenCode];
+        const IN_PLACE: [Harness; 6] = [
+            Harness::Codex,
+            Harness::Fx,
+            Harness::Grok,
+            Harness::Pi,
+            Harness::OpenCode,
+            Harness::Antigravity,
+        ];
 
         for harness in Harness::ALL {
             assert_eq!(
