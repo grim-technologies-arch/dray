@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Check, Sliders } from "lucide-react";
+import { Check, RefreshCw, Sliders } from "lucide-react";
 import AgentIcon, { ProviderIcon } from "@/components/AgentIcon";
 import ModelLibraryDialog from "@/components/composer/ModelLibraryDialog";
 import { recheckMissingAgents, useAgentAvailability } from "@/hooks/useAgentAvailability";
@@ -269,7 +269,7 @@ export default function ModelSelector({
   // A shortlist starts empty, and an empty shortlist is a picker that cannot
   // pick. Seed the defaults the first time a harness's list lands (per
   // provider on fx) — once each, marked, so unstarring them all leaves the
-  // menu empty as asked rather than putting ours back on the next visit.
+  // shortcuts unset rather than putting ours back on the next visit.
   // Marked even where the list names none of them, since that is an answer too.
   // After that, a top-level row is starred the first time it is offered, so a
   // model published later reaches a shortlist seeded before it existed.
@@ -296,12 +296,11 @@ export default function ModelSelector({
     }
   }, [harness, models, starred, offered, seeded, setSeeded, setOffered, setStarred]);
 
-  // Shared with Shift+Tab, which cycles exactly what this draws — a chord
-  // landing on a model the menu never offered is the bug the sharing prevents.
-  const listed = useMemo(
-    () => shortlist(models, starred, modelId),
-    [models, starred, modelId],
-  );
+  const listed = useMemo(() => {
+    const pinned = shortlist(models, starred, modelId);
+    const pinnedIds = new Set(pinned.map((model) => model.id));
+    return [...pinned, ...models.filter((model) => !pinnedIds.has(model.id))];
+  }, [models, starred, modelId]);
   // Headings earn their place only when two providers share the list — pi's
   // multi-provider answer. fx serves one provider at a time, so its single
   // group's heading names what nothing disputes and is dropped.
@@ -374,7 +373,7 @@ export default function ModelSelector({
   /// already selected, each other model's own default. Mirrors the resolution
   /// in `useSessions`, so the menu can't advertise an effort the send wouldn't use.
   const rowEffort = (model: Model): Effort | null =>
-    model.id === modelId ? effort : model.defaultEffort;
+    model.id === modelId ? (effort ?? model.defaultEffort) : model.defaultEffort;
 
   // Locked mid-turn where the harness cannot carry the change onto the prompt
   // sent next — see `lockedMidTurn`. The menu goes whole with the model, since
@@ -385,6 +384,22 @@ export default function ModelSelector({
   if (modelLocked && open) setOpen(false);
   const effortLocked = lockedMidTurn(harness, "effort", busy);
   const fastLocked = lockedMidTurn(harness, "fast", busy);
+
+  const effortRows = (model: Model) =>
+    model.efforts.map((level) => (
+      <DropdownMenuItem
+        key={level}
+        className="text-ui"
+        disabled={effortLocked}
+        onSelect={() => {
+          onChange(model.id, level);
+          setOpen(false);
+        }}
+      >
+        {EFFORT_LABELS[level]}
+        {level === rowEffort(model) && <Check className="ml-auto size-3.5" />}
+      </DropdownMenuItem>
+    ));
 
   const modelRow = (model: Model) =>
     model.efforts.length ? (
@@ -432,20 +447,7 @@ export default function ModelSelector({
               <ShortcutKeys ids={["effort.next"]} />
             )}
           </div>
-          {model.efforts.map((level) => (
-            <DropdownMenuItem
-              key={level}
-              className="text-ui"
-              disabled={effortLocked}
-              onSelect={() => {
-                onChange(model.id, level);
-                setOpen(false);
-              }}
-            >
-              {EFFORT_LABELS[level]}
-              {level === rowEffort(model) && <Check className="ml-auto size-3.5" />}
-            </DropdownMenuItem>
-          ))}
+          {effortRows(model)}
         </DropdownMenuSubContent>
       </DropdownMenuSub>
     ) : (
@@ -460,13 +462,16 @@ export default function ModelSelector({
       </DropdownMenuItem>
     );
 
-  return (
+  const modelMenu = (
     <DropdownMenu
       open={open}
       onOpenChange={(next) => {
         // The agent rows' red dots are what a reader who just installed one
         // is looking at.
-        if (next) recheckMissingAgents(server);
+        if (next && !modelLocked) {
+          recheckMissingAgents(server);
+          onReloadModels();
+        }
         setOpen(next && !modelLocked);
       }}
     >
@@ -492,9 +497,6 @@ export default function ModelSelector({
                   that reaches this: Dray names no default for it, and the
                   spawn omits the flag so pi's own settings decide. */}
               <span>{selected?.label ?? (isUnsetModel(modelId) ? "Select Model" : modelId)}</span>
-              {effort && (
-                <span className="text-muted-foreground/60">{EFFORT_LABELS[effort]}</span>
-              )}
               {/* The second qualifier on the model, drawn exactly like the
                   first: its *presence* is what says fast mode is on, so colour
                   would be a second way to say one thing — and an accent here
@@ -627,35 +629,21 @@ export default function ModelSelector({
           )}
         </div>
 
-        {/* Grouped only where a heading says something: pi answers with a
-            provider per model, and a reader picking between two providers'
-            models needs to know which is which. A one-provider list — fx, or
-            any harness with a single vendor — draws its rows flat, the heading
-            naming what the agent mark on the trigger already said. */}
-        {providerGroups.length > 1 && !blanked
-          ? providerGroups.map((group) => (
-              <div key={group.provider}>
-                <p className="px-2 pt-1.5 pb-0.5 text-ui text-muted-foreground">
-                  {group.provider}
-                </p>
-                {group.models.map(modelRow)}
-              </div>
-            ))
-          : shown.map(modelRow)}
-
-        {/* The agent control keeps this menu open on purpose, so a switch to an
-            agent whose list is a *read* rather than a table lands here with
-            nothing to draw. A row saying so holds the menu's shape and names
-            the wait; collapsing to nothing and springing back is the glitch
-            this replaces. Not a `DropdownMenuItem` — there is nothing to
-            select, and one would take arrow focus. */}
+        {shown.length > 0 && (
+          <div className="max-h-[min(45vh,24rem)] overflow-y-auto">
+            {providerGroups.length > 1
+              ? providerGroups.map((group) => (
+                  <div key={group.provider}>
+                    <p className="px-2 pt-1.5 pb-0.5 text-ui text-muted-foreground">{group.provider}</p>
+                    {group.models.map(modelRow)}
+                  </div>
+                ))
+              : shown.map(modelRow)}
+          </div>
+        )}
         {shown.length === 0 && (
           <p className="px-2 py-1.5 text-ui text-muted-foreground">
-            {loadingModels || blanked
-              ? "Loading models…"
-              : models.length === 0
-                ? "No models available"
-                : "No models shortlisted yet"}
+            {loadingModels || blanked ? "Loading models…" : "No models available"}
           </p>
         )}
 
@@ -714,6 +702,17 @@ export default function ModelSelector({
           </p>
         )}
 
+        <DropdownMenuItem
+          className="cursor-pointer gap-2 text-ui text-muted-foreground"
+          onSelect={(event) => {
+            event.preventDefault();
+            onRefreshModels();
+          }}
+        >
+          <RefreshCw className="size-3.5" />
+          Refresh models
+        </DropdownMenuItem>
+
         {/* No rule above it. The row is already a different shape to the models
             over it — muted, and the one thing in the menu carrying a glyph — so
             a line there drew a box round the difference rather than making it. */}
@@ -722,7 +721,7 @@ export default function ModelSelector({
           onSelect={() => setLibraryOpen(true)}
         >
           <Sliders className="size-3.5" />
-          Shortlist models
+          Manage model shortcuts
         </DropdownMenuItem>
       </DropdownMenuContent>
 
@@ -743,5 +742,29 @@ export default function ModelSelector({
         loading={loadingModels}
       />
     </DropdownMenu>
+  );
+
+  const selectedEffort = effort ?? selected?.defaultEffort;
+  return (
+    <>
+      {modelMenu}
+      {selected && selected.efforts.length > 0 && (
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="gap-1 px-1.5 text-ui text-muted-foreground"
+              aria-label={selectedEffort ? "Thinking level " + EFFORT_LABELS[selectedEffort] : "Thinking level"}
+              disabled={modelLocked || effortLocked}
+            >
+              {selectedEffort ? "Thinking " + EFFORT_LABELS[selectedEffort] : "Thinking"}
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="start">{effortRows(selected)}</DropdownMenuContent>
+        </DropdownMenu>
+      )}
+    </>
   );
 }

@@ -2317,7 +2317,7 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         // Agents and models.
         agent_availability() => ok(crate::agent_availability().await);
         list_models(harness: Option<Harness>) => ok(crate::list_models(sink, harness).await);
-        refresh_models() => ok(crate::refresh_models().await);
+        refresh_models() => ok(crate::refresh_models(sink).await);
         set_fx_provider(provider: String) => crate::set_fx_provider(provider).await;
         list_slash_commands(cwd: String, harness: Harness) => crate::list_slash_commands(&cwd, harness).await;
         agent_accounts(cwd: String) => ok(crate::accounts::agent_accounts(cwd).await);

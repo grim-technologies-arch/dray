@@ -563,6 +563,7 @@ function MissingAgent({
     try {
       await invoke("install_agent", { harness: agent.harness }, LOCAL);
       rereadAgentAvailability();
+      void invoke("refresh_models", {}, server).catch(() => {});
       await onInstalled();
     } catch (error) {
       setInstallError(String(error));
@@ -658,7 +659,10 @@ export default function AccountsSettings({
   const { agents, busy: agentsBusy, error, refresh: refreshAgents, addAccount, signOut } = useAgentAccounts(askIn, server);
   const github = useGithub(server);
   const busy = agentsBusy || github.busy;
-  const refresh = () => Promise.all([refreshAgents(), github.refresh()]);
+  const refresh = () => {
+    void invoke("refresh_models", {}, server).catch(() => {});
+    return Promise.all([refreshAgents(), github.refresh()]);
+  };
   // A sign-in in Terminal sends nothing back, but coming back to this window
   // is the reader saying it is done.
   const refreshGithub = github.refresh;

@@ -869,7 +869,7 @@ impl Harness {
             Harness::Antigravity => Capabilities {
                 creates_own_worktree: false,
                 applies_model_in_place: true,
-                applies_effort_in_place: false,
+                applies_effort_in_place: true,
                 applies_permission_in_place: true,
                 fast_mode: FastMode::Unsupported,
                 expands_at_mentions: false,

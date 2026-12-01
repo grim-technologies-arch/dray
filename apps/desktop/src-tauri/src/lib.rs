@@ -563,10 +563,7 @@ async fn list_models(sink: Sink, harness: Option<harness::Harness>) -> Vec<Model
     // harness still gets the list it always got.
     match harness.unwrap_or(harness::Harness::ClaudeCode) {
         harness::Harness::Pi => harness::pi::models::list().await,
-        harness::Harness::Fx => {
-            harness::fx::models::check_table(&sink).await;
-            harness::fx::models::list().await
-        }
+        harness::Harness::Fx => harness::fx::models::list().await,
         harness::Harness::Grok => harness::grok::models::list().await,
         harness::Harness::OpenCode => harness::opencode::models::list().await,
         harness::Harness::Antigravity => harness::antigravity::models().await,
@@ -581,7 +578,7 @@ async fn list_models(sink: Sink, harness: Option<harness::Harness>) -> Vec<Model
 /// For the refresh a reader asks for by hand: they have just logged a provider
 /// in, and waiting out the freshness window would read as the list being wrong.
 #[cfg_attr(feature = "desktop", tauri::command)]
-async fn refresh_models() {
+async fn refresh_models(sink: Sink) {
     harness::pi::models::forget();
     // Not just `forget`: fx serves the subscription providers from static
     // tables, so dropping the cache alone would still answer from a table. A
@@ -594,6 +591,7 @@ async fn refresh_models() {
     harness::antigravity::forget_models();
     harness::codex::models::forget();
     harness::claude_code::models::forget();
+    let _ = sink.emit("models_changed", ());
 }
 
 /// Switches fx's active provider, which is what its model list is drawn from.

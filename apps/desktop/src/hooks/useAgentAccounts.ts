@@ -110,6 +110,7 @@ export function useAgentAccounts(cwd: string, server: ServerId) {
       } finally {
         setBusy(false);
       }
+      if (took) void invoke("refresh_models", {}, server).catch(() => {});
       // After the flag is settled either way: a refused write still wants the
       // rows re-read, since the CLI may have cleared what was there first.
       await load();
@@ -124,6 +125,7 @@ export function useAgentAccounts(cwd: string, server: ServerId) {
       setBusy(true);
       try {
         await invoke("sign_out_agent", { harness, provider }, server);
+        void invoke("refresh_models", {}, server).catch(() => {});
       } catch (err) {
         setError(String(err));
       } finally {

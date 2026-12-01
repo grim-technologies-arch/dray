@@ -2322,6 +2322,9 @@ useEffect(() => {
           : usableModel(list, current, harness),
       );
     })
+    .catch((error) => {
+      if (!cancelled) console.error("Could not read models", error);
+    })
     .finally(() => {
       if (!cancelled) setLoadingModels(false);
     });

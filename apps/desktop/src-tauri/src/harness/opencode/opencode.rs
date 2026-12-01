@@ -524,10 +524,15 @@ async fn open_session(
 
     if harness == Harness::Antigravity {
         antigravity::set_mode(client, &id, mode).await?;
+        let mut landed = None;
         if let Some(model) = model {
-            antigravity::set_model(client, &id, model).await?;
+            landed = antigravity::set_model(client, &id, model).await?;
+            if let Some(level) = effort.filter(|level| model.efforts.contains(level)) {
+                antigravity::set_effort(client, &id, level).await?;
+                landed = Some(level);
+            }
         }
-        return Ok((id, None, false));
+        return Ok((id, landed, false));
     }
     if let Some(model) = model {
         config = set_config(client, &id, "model", &model.arg).await?;

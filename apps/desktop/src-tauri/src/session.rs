@@ -3294,7 +3294,7 @@ impl Session {
         // the effort arm after this compares against what the child is on.
         if let Transport::Acp(session) = &self.stdin {
             if session.harness == Harness::Antigravity {
-                crate::harness::antigravity::set_model(&session.client, &session.id, model).await?;
+                self.effort = crate::harness::antigravity::set_model(&session.client, &session.id, model).await?;
             } else {
                 self.effort = crate::harness::opencode::set_model(session, model, self.effort).await?;
             }
@@ -3390,7 +3390,11 @@ impl Session {
         // OpenCode's `effort` option. `None` is OpenCode's own default.
         if let Transport::Acp(session) = &self.stdin {
             if let Some(effort) = effort {
-                crate::harness::opencode::set_effort(session, effort).await?;
+                if session.harness == Harness::Antigravity {
+                    crate::harness::antigravity::set_effort(&session.client, &session.id, effort).await?;
+                } else {
+                    crate::harness::opencode::set_effort(session, effort).await?;
+                }
             }
             self.effort = effort;
             return Ok(());

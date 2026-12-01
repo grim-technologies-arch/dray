@@ -3,7 +3,7 @@ use super::codex::rpc::RpcClient;
 use super::opencode::parser::AvailableCommand;
 use super::{Harness, ProbeCache};
 use crate::events::ApprovalPolicy;
-use crate::models::{Model, ModelId};
+use crate::models::{Effort, Model, ModelId};
 use anyhow::{ensure, Result};
 use serde_json::{json, Value};
 use std::process::Stdio;
@@ -43,12 +43,43 @@ async fn probe_models() -> Result<Vec<Model>> {
 }
 
 fn parse_models(output: &str) -> Vec<Model> {
-    output
-        .lines()
-        .filter_map(|line| line.trim().split_once('\t'))
-        .filter(|(id, label)| !id.contains(char::is_whitespace) && !label.trim().is_empty())
-        .map(|(id, label)| model(id, label.trim()))
-        .collect()
+    let mut models: Vec<Model> = Vec::new();
+    let rows = output.lines().filter_map(|line| line.trim().split_once('\t'));
+    for (id, label) in rows {
+        let label = label.trim();
+        if id.contains(char::is_whitespace) || label.is_empty() {
+            continue;
+        }
+        let (id, label, effort) = match variant(id, label) {
+            Some((family, label, effort)) => (family, label, Some(effort)),
+            None => (id, label, None),
+        };
+        if let Some(existing) = models.iter_mut().find(|model| model.arg == id) {
+            if let Some(effort) = effort.filter(|level| !existing.efforts.contains(level)) {
+                existing.efforts.push(effort);
+                existing.default_effort = existing.default_effort.or(Some(effort));
+            }
+        } else {
+            let mut entry = model(id, label);
+            entry.efforts.extend(effort);
+            entry.default_effort = effort;
+            models.push(entry);
+        }
+    }
+    for model in &mut models {
+        model.efforts.sort_by_key(|level| *level as u8);
+    }
+    models
+}
+
+/// The CLI lists a row per thinking level. Its label confirms the id suffix.
+fn variant<'a>(id: &'a str, label: &'a str) -> Option<(&'a str, &'a str, Effort)> {
+    let (family, level) = id.rsplit_once('-')?;
+    let effort = Effort::from_arg(level)?;
+    let (label, qualifier) = label.strip_suffix(')')?.rsplit_once(" (")?;
+    (qualifier.eq_ignore_ascii_case(level)
+        || (effort == Effort::Xhigh && matches!(qualifier, "Extra High" | "Extra")))
+        .then_some((family, label, effort))
 }
 
 fn model(id: &str, label: &str) -> Model {
@@ -109,9 +140,27 @@ pub async fn session_meta(session_id: &str, cwd: &str) -> Value {
     json!({"antigravity": {"systemPrompt": {"append": rules}}})
 }
 
-/// Selects the complete model variant, including its reasoning level.
-pub async fn set_model(client: &RpcClient, session: &str, model: &Model) -> Result<()> {
-    client.request("session/set_model", json!({"sessionId": session, "modelId": model.arg})).await?;
+/// Selects the model and reads back the thinking level the session is on.
+pub async fn set_model(client: &RpcClient, session: &str, model: &Model) -> Result<Option<Effort>> {
+    if model.efforts.is_empty() {
+        // Existing sessions can still name a complete model variant.
+        client.request("session/set_model", json!({"sessionId": session, "modelId": model.arg})).await?;
+        return Ok(None);
+    }
+    let reply = client.request("session/set_config_option", json!({
+        "sessionId": session, "configId": "model", "value": model.arg
+    })).await?;
+    Ok(reply["configOptions"].as_array()
+        .and_then(|options| options.iter().find(|option| option["id"] == "thought_level"))
+        .and_then(|option| option["currentValue"].as_str())
+        .and_then(Effort::from_arg))
+}
+
+/// Applies the level independently of the model.
+pub async fn set_effort(client: &RpcClient, session: &str, effort: Effort) -> Result<()> {
+    client.request("session/set_config_option", json!({
+        "sessionId": session, "configId": "thought_level", "value": effort.as_arg()
+    })).await?;
     Ok(())
 }
 
@@ -131,10 +180,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_agy_model_variants_and_ignores_status_lines() {
-        let models = parse_models("Fetching available models...\r\ngemini-4-hydrogen-low\tGemini 4 Hydrogen (Low)\r\n");
-        assert_eq!(models.len(), 1);
-        assert_eq!(models[0].arg, "gemini-4-hydrogen-low");
-        assert_eq!(models[0].label, "Gemini 4 Hydrogen (Low)");
+    fn groups_only_the_variants_the_account_reports() {
+        let models = parse_models(concat!(
+            "Fetching available models...\n",
+            "gemini-4-hydrogen-high\tGemini 4 Hydrogen (High)\n",
+            "gemini-4-hydrogen-xhigh\tGemini 4 Hydrogen (XHigh)\n",
+            "gemini-4-hydrogen-low\tGemini 4 Hydrogen (Low)\n",
+            "gemini-lite\tGemini Lite\n"
+        ));
+        assert_eq!(models.len(), 2);
+        assert_eq!(models[0].arg, "gemini-4-hydrogen");
+        assert_eq!(models[0].label, "Gemini 4 Hydrogen");
+        assert_eq!(models[0].default_effort, Some(Effort::High));
+        assert_eq!(models[0].efforts, [Effort::Low, Effort::High, Effort::Xhigh]);
+        assert!(models[1].efforts.is_empty());
     }
 }
