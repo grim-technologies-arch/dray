@@ -37,7 +37,8 @@ use crate::events::{AgentEventPayload, ApprovalPolicy};
 use crate::harness::acp::{self, PermissionChoice};
 use crate::harness::claude_code::permissions::{rpc_request_id, PendingPermissions, PendingRequest, Reply};
 use crate::harness::codex::rpc::{Incoming, RpcClient};
-use crate::harness::{read_stderr, record_failure, Harness::OpenCode};
+use crate::harness::{antigravity, read_stderr, record_failure, Harness};
+use Harness::OpenCode;
 use crate::models::{Effort, Model};
 use crate::session::{QueuedMessages, Session, StatusTracker, Transport};
 use crate::sink::Sink;
@@ -61,8 +62,9 @@ const SYSTEM_PROMPT: &str = include_str!("system_prompt.md");
 /// The connection every write is addressed to. The read loop holds a clone,
 /// since both halves have to agree which prompt is running.
 #[derive(Clone, Debug)]
-pub struct OpenCodeSession {
+pub struct AcpSession {
     pub client: RpcClient,
+    pub harness: Harness,
     /// OpenCode's own id, recorded on the index's `thread_id`.
     pub id: String,
     /// The JSON-RPC id of the `session/prompt` now running, or `None`.
@@ -73,10 +75,10 @@ pub struct OpenCodeSession {
     pub steers: bool,
 }
 
-/// Spawns a session's `opencode acp`, handshakes it, opens or resumes its
-/// session and puts it on the reader's pick.
+/// Starts the ACP process and opens or resumes the conversation it owns.
 #[allow(clippy::too_many_arguments)]
 pub async fn init(
+    harness: Harness,
     session_id: &str,
     model: Option<&Model>,
     effort: Option<Effort>,
@@ -102,29 +104,17 @@ pub async fn init(
         let recorded = store::get_session_index_item(session_id)
             .await?
             .and_then(|item| item.thread_id)
-            .context("this session has no OpenCode session to resume")?;
+            .with_context(|| format!("this session has no {} conversation to resume", harness.label()))?;
         match fork_from {
             Some(_) => Open::Fork(recorded),
             None => Open::Resume(recorded),
         }
     };
-    let rules = write_rules(session_id, session_cwd).await?;
-
-    service::touch();
-    let bin = crate::binpath::opencode().await;
-    let v2 = crate::binpath::opencode_v2().await;
-    let agents = agents_refusing_edits(&bin, v2, permission_mode, cwd, session_cwd).await;
-    let global = global_rules(permission_mode, agents.as_deref());
-    let mut config = stance_config(&rules, permission_mode, agents.as_deref());
-    // OpenCode 2 no longer reads `OPENCODE_PERMISSION`; the config's own
-    // `permission` is the global list, appended after each agent's.
-    if v2 {
-        config["permission"] = children_ask(permission_mode, agents.as_deref(), &mut config);
-        // 2 ships `todowrite` off; it is what fills Dray's task list, as 1's
-        // did by default.
-        config["experimental"] = json!({"todo": true});
+    let bin = crate::binpath::agent_binary(harness).await;
+    let mut command = crate::binpath::command(&bin);
+    if harness == OpenCode {
+        configure_opencode(&mut command, &bin, session_id, permission_mode, cwd, session_cwd).await?;
     }
-    let mut command = Command::new(&bin);
     if let Some(endpoint) = crate::orchestration::child_endpoint() {
         command.env("DRAY_ENDPOINT", endpoint);
     }
@@ -134,13 +124,11 @@ pub async fn init(
         .current_dir(cwd)
         .env("DRAY_SESSION_ID", session_id)
         .env("PATH", crate::harness::agent_path(&bin))
-        .env("OPENCODE_PERMISSION", global.to_string())
-        .env("OPENCODE_CONFIG_CONTENT", config.to_string())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .context("couldn't start opencode")?;
+        .with_context(|| format!("couldn't start {}", harness.label()))?;
 
     let stdin = child.stdin.take().context("failed to take stdin")?;
     let stdout = child.stdout.take().context("failed to take stdout")?;
@@ -154,6 +142,7 @@ pub async fn init(
     let queued: QueuedMessages = Arc::new(Mutex::new(Vec::new()));
 
     let reader = ReaderHandles {
+        harness,
         client: client.clone(),
         session_id: session_id.to_string(),
         session_cwd: session_cwd.to_string(),
@@ -164,17 +153,17 @@ pub async fn init(
         let (status, queued, seq) = (status.clone(), queued.clone(), seq.clone());
         async move {
             if let Err(error) = read_stdout(stdout, reader, ready_rx, status, queued, seq).await {
-                eprintln!("Failed to read opencode stdout: {error}");
+                eprintln!("Failed to read {} stdout: {error}", harness.label());
             }
         }
     });
     tokio::spawn(async move {
-        if let Err(error) = read_stderr(OpenCode, stderr).await {
-            eprintln!("Failed to read opencode stderr: {error}");
+        if let Err(error) = read_stderr(harness, stderr).await {
+            eprintln!("Failed to read {} stderr: {error}", harness.label());
         }
     });
 
-    let opened = open_session(&client, session_id, session_cwd, open, model, effort, permission_mode).await;
+    let opened = open_session(&client, harness, session_id, session_cwd, open, model, effort, permission_mode).await;
     let (id, effort, steers) = match opened {
         Ok(opened) => opened,
         Err(error) => {
@@ -185,8 +174,9 @@ pub async fn init(
         }
     };
 
-    let session = OpenCodeSession {
+    let session = AcpSession {
         client,
+        harness,
         id,
         prompt_id: Arc::new(std::sync::Mutex::new(None)),
         steers,
@@ -196,8 +186,8 @@ pub async fn init(
     Ok(Session {
         id: session_id.to_string(),
         child,
-        stdin: Transport::OpenCode(session),
-        harness: OpenCode,
+        stdin: Transport::Acp(session),
+        harness,
         model: model.map(|m| m.id.clone()).unwrap_or_default(),
         // What the session runs on: a level the model has no variant for is
         // left with OpenCode and recorded as none.
@@ -211,8 +201,31 @@ pub async fn init(
     })
 }
 
-/// Writes this session's rules where `OPENCODE_CONFIG_CONTENT` points, fresh on
-/// every spawn so a bot's edit lands at its next start.
+/// Applies OpenCode's permission and instruction settings at process start.
+async fn configure_opencode(
+    command: &mut Command,
+    bin: &std::path::Path,
+    session_id: &str,
+    mode: ApprovalPolicy,
+    cwd: &str,
+    session_cwd: &str,
+) -> Result<()> {
+    let rules = write_rules(session_id, session_cwd).await?;
+    service::touch();
+    let v2 = crate::binpath::opencode_v2().await;
+    let agents = agents_refusing_edits(bin, v2, mode, cwd, session_cwd).await;
+    let global = global_rules(mode, agents.as_deref());
+    let mut config = stance_config(&rules, mode, agents.as_deref());
+    if v2 {
+        config["permission"] = children_ask(mode, agents.as_deref(), &mut config);
+        config["experimental"] = json!({"todo": true});
+    }
+    command
+        .env("OPENCODE_PERMISSION", global.to_string())
+        .env("OPENCODE_CONFIG_CONTENT", config.to_string());
+    Ok(())
+}
+
 async fn write_rules(session_id: &str, session_cwd: &str) -> Result<String> {
     let text = crate::bots::system_prompt(SYSTEM_PROMPT, session_id, session_cwd, OpenCode).await;
     let path = store::app_subdir("opencode-rules").await?.join(format!("{session_id}.md"));
@@ -440,8 +453,10 @@ enum Open {
 
 /// `initialize`, `session/new` or `session/resume`, then the reader's model,
 /// effort and stance. Answers OpenCode's id and the effort that landed.
+#[allow(clippy::too_many_arguments)]
 async fn open_session(
     client: &RpcClient,
+    harness: Harness,
     session_id: &str,
     session_cwd: &str,
     open: Open,
@@ -470,7 +485,7 @@ async fn open_session(
             let answer = client
                 .request("session/resume", json!({"sessionId": id, "cwd": session_cwd, "mcpServers": []}))
                 .await
-                .with_context(|| format!("couldn't resume OpenCode session {id}"))?;
+                .with_context(|| format!("couldn't resume {} session {id}", harness.label()))?;
             (id, answer)
         }
         // The answer is the copy, opened. OpenCode replays the parent's history
@@ -490,9 +505,11 @@ async fn open_session(
             (id, answer)
         }
         Open::New => {
-            let answer = client
-                .request("session/new", json!({"cwd": session_cwd, "mcpServers": []}))
-                .await?;
+            let mut params = json!({"cwd": session_cwd, "mcpServers": []});
+            if harness == Harness::Antigravity {
+                params["_meta"] = antigravity::session_meta(session_id, session_cwd).await;
+            }
+            let answer = client.request("session/new", params).await?;
             let id = answer
                 .get("sessionId")
                 .and_then(Value::as_str)
@@ -505,6 +522,18 @@ async fn open_session(
         }
     };
 
+    if harness == Harness::Antigravity {
+        antigravity::set_mode(client, &id, mode).await?;
+        let mut landed = None;
+        if let Some(model) = model {
+            landed = antigravity::set_model(client, &id, model).await?;
+            if let Some(level) = effort.filter(|level| model.efforts.contains(level)) {
+                antigravity::set_effort(client, &id, level).await?;
+                landed = Some(level);
+            }
+        }
+        return Ok((id, landed, false));
+    }
     if let Some(model) = model {
         config = set_config(client, &id, "model", &model.arg).await?;
     }
@@ -558,7 +587,7 @@ async fn set_config(client: &RpcClient, id: &str, option: &str, value: &str) -> 
 /// OpenCode resets effort to the new model's default (`none`) on every model
 /// change, so the reader's level is sent again where the new model offers it —
 /// [`open_session`]'s order, model then effort.
-pub async fn set_model(session: &OpenCodeSession, model: &Model, effort: Option<Effort>) -> Result<Option<Effort>> {
+pub async fn set_model(session: &AcpSession, model: &Model, effort: Option<Effort>) -> Result<Option<Effort>> {
     let config = set_config(&session.client, &session.id, "model", &model.arg).await?;
     let effort = effort.filter(|level| offers(&config, "effort", level.as_arg()));
     if let Some(level) = effort {
@@ -569,14 +598,14 @@ pub async fn set_model(session: &OpenCodeSession, model: &Model, effort: Option<
 
 /// Moves a live session onto another effort. OpenCode refuses a level the
 /// model has no variant for, and that refusal is what the reader sees.
-pub async fn set_effort(session: &OpenCodeSession, effort: Effort) -> Result<()> {
+pub async fn set_effort(session: &AcpSession, effort: Effort) -> Result<()> {
     set_config(&session.client, &session.id, "effort", effort.as_arg()).await?;
     Ok(())
 }
 
 /// Opens a turn with one prompt. Sent with no waiter: the answer is the turn's
 /// end, and the read loop settles it on the id kept here.
-pub async fn start_turn(session: &OpenCodeSession, text: &str, images: &[PreparedImage]) -> Result<()> {
+pub async fn start_turn(session: &AcpSession, text: &str, images: &[PreparedImage]) -> Result<()> {
     let prompt = prompt_blocks(text, images);
 
     // Held across the send: a refusal can answer before this returns, and the
@@ -603,7 +632,7 @@ fn prompt_blocks(text: &str, images: &[PreparedImage]) -> Vec<Value> {
 /// which it reads at the turn's next step. `false` where the turn had already
 /// ended — "promptRequired" — which leaves the prompt for the caller to open a
 /// turn with.
-pub async fn steer(session: &OpenCodeSession, text: &str, images: &[PreparedImage]) -> Result<bool> {
+pub async fn steer(session: &AcpSession, text: &str, images: &[PreparedImage]) -> Result<bool> {
     let answer = session
         .client
         .request("_session/steering", json!({"sessionId": session.id, "prompt": prompt_blocks(text, images)}))
@@ -613,7 +642,7 @@ pub async fn steer(session: &OpenCodeSession, text: &str, images: &[PreparedImag
 
 /// Stops the running turn. OpenCode aborts the running tool and answers the
 /// prompt `cancelled`.
-pub fn cancel(session: &OpenCodeSession) -> Result<()> {
+pub fn cancel(session: &AcpSession) -> Result<()> {
     session.client.notify("session/cancel", json!({"sessionId": session.id}))
 }
 
@@ -627,6 +656,7 @@ pub async fn kill_tree(child: &mut Child) {
 }
 
 struct ReaderHandles {
+    harness: Harness,
     client: RpcClient,
     session_id: String,
     session_cwd: String,
@@ -640,13 +670,14 @@ const WAKE_QUIET: std::time::Duration = std::time::Duration::from_secs(10);
 async fn read_stdout(
     stdout: ChildStdout,
     handles: ReaderHandles,
-    ready: tokio::sync::oneshot::Receiver<OpenCodeSession>,
+    ready: tokio::sync::oneshot::Receiver<AcpSession>,
     status: Arc<Mutex<StatusTracker>>,
     queued: QueuedMessages,
     seq: Arc<AtomicU64>,
 ) -> Result<()> {
     let mut lines = BufReader::new(stdout).lines();
-    let mut mapper = mapper::Mapper::new(handles.session_id.clone(), seq.clone());
+    let harness = handles.harness;
+    let mut mapper = mapper::Mapper::new(harness, handles.session_id.clone(), seq.clone());
     let mut ready = Some(ready);
     let mut transport: Option<Transport> = None;
     // Set once OpenCode's own title has been read back, so later turns ask
@@ -661,7 +692,7 @@ async fn read_stdout(
         // ponytail: a quiet timer; a slow first token past it splits the
         // wake-up into two turns. An end marker from OpenCode would replace it.
         let promptless = match &transport {
-            Some(Transport::OpenCode(session)) => {
+            Some(Transport::Acp(session)) => {
                 mapper.between_steps()
                     && session.prompt_id.lock().expect("opencode prompt id poisoned").is_none()
                     && handles.pending.lock().expect("pending permissions mutex poisoned").is_empty()
@@ -679,7 +710,7 @@ async fn read_stdout(
                     if let Some(transport) = transport.as_ref() {
                         let ingest = crate::session::Ingest {
                             session_id: &handles.session_id,
-                            harness: OpenCode,
+                            harness,
                             session_cwd: &handles.session_cwd,
                             status: &status,
                             queued: &queued,
@@ -689,7 +720,9 @@ async fn read_stdout(
                         for agent_event in mapper.map(done) {
                             crate::session::ingest(&ingest, agent_event, &handles.app).await;
                         }
-                        service::settled();
+                        if harness == OpenCode {
+                            service::settled();
+                        }
                     }
                     continue;
                 }
@@ -701,7 +734,7 @@ async fn read_stdout(
             Ok(Some(line)) => line,
             Ok(None) => break,
             Err(err) => {
-                eprintln!("[opencode stdout err] {err}");
+                eprintln!("[{} stdout err] {err}", harness.label());
                 break;
             }
         };
@@ -713,7 +746,7 @@ async fn read_stdout(
             if let Some(rx) = &mut ready {
                 match rx.try_recv() {
                     Ok(session) => {
-                        transport = Some(Transport::OpenCode(session));
+                        transport = Some(Transport::Acp(session));
                         ready = None;
                     }
                     Err(tokio::sync::oneshot::error::TryRecvError::Closed) => ready = None,
@@ -722,7 +755,7 @@ async fn read_stdout(
             }
         }
         let session = match &transport {
-            Some(Transport::OpenCode(session)) => Some(session),
+            Some(Transport::Acp(session)) => Some(session),
             _ => None,
         };
 
@@ -743,7 +776,11 @@ async fn read_stdout(
                             parser::OpenCodeUpdate::AvailableCommandsUpdate { available_commands }
                                 if ours || session.is_none() =>
                             {
-                                commands::remember(&handles.session_cwd, available_commands);
+                                if harness == Harness::Antigravity {
+                                    antigravity::remember_commands(&handles.session_cwd, available_commands);
+                                } else {
+                                    commands::remember(&handles.session_cwd, available_commands);
+                                }
                                 continue;
                             }
                             _ if !ours => continue,
@@ -752,7 +789,7 @@ async fn read_stdout(
                                     .ok()
                                     .and_then(|v| v.pointer("/params/update/sessionUpdate")?.as_str().map(str::to_string))
                                     .unwrap_or_default();
-                                record_failure(OpenCode, &handles.session_id, "unknown_subtype", &kind, &line).await;
+                                record_failure(harness, &handles.session_id, "unknown_subtype", &kind, &line).await;
                                 continue;
                             }
                             update => match note.child {
@@ -762,11 +799,11 @@ async fn read_stdout(
                         }
                     }
                     Err(parser::ParseOutcome::Unknown) => {
-                        record_failure(OpenCode, &handles.session_id, "unknown_method", &method, &line).await;
+                        record_failure(harness, &handles.session_id, "unknown_method", &method, &line).await;
                         continue;
                     }
                     Err(parser::ParseOutcome::Malformed(err)) => {
-                        record_failure(OpenCode, &handles.session_id, "map", &err.to_string(), &line).await;
+                        record_failure(harness, &handles.session_id, "map", &err.to_string(), &line).await;
                         continue;
                     }
                 },
@@ -779,12 +816,12 @@ async fn read_stdout(
 
                 Incoming::Response { id, matched: false } => {
                     let detail = format!("no caller waiting on id {id}");
-                    record_failure(OpenCode, &handles.session_id, "stray_response", &detail, &line).await;
+                    record_failure(harness, &handles.session_id, "stray_response", &detail, &line).await;
                     continue;
                 }
                 Incoming::Response { .. } | Incoming::Foreign => continue,
                 Incoming::Malformed => {
-                    record_failure(OpenCode, &handles.session_id, "parse", "not a JSON-RPC message", &line).await;
+                    record_failure(harness, &handles.session_id, "parse", "not a JSON-RPC message", &line).await;
                     continue;
                 }
             },
@@ -800,7 +837,7 @@ async fn read_stdout(
         }
         let ingest = crate::session::Ingest {
             session_id: &handles.session_id,
-            harness: OpenCode,
+            harness,
             session_cwd: &handles.session_cwd,
             status: &status,
             queued: &queued,
@@ -811,7 +848,7 @@ async fn read_stdout(
         for agent_event in mapper.map(event) {
             crate::session::ingest(&ingest, agent_event, &handles.app).await;
         }
-        if turn_over {
+        if turn_over && harness == OpenCode {
             service::settled();
         }
     }
@@ -821,13 +858,13 @@ async fn read_stdout(
     // A prompt still in flight will never be answered, so its turn is closed
     // as a failure — after the queue is stranded, so the closing turn's flush
     // hands the dead child nothing.
-    if let Some(transport @ Transport::OpenCode(session)) = transport.as_ref() {
+    if let Some(transport @ Transport::Acp(session)) = transport.as_ref() {
         let outstanding = session.prompt_id.lock().expect("opencode prompt id poisoned").take().is_some();
-        crate::session::strand_queue_on_exit(&handles.session_id, OpenCode, &queued, &seq, &handles.app).await;
+        crate::session::strand_queue_on_exit(&handles.session_id, harness, &queued, &seq, &handles.app).await;
         if outstanding {
             let ingest = crate::session::Ingest {
                 session_id: &handles.session_id,
-                harness: OpenCode,
+                harness,
                 session_cwd: &handles.session_cwd,
                 status: &status,
                 queued: &queued,
@@ -835,7 +872,7 @@ async fn read_stdout(
                 flush_transport: transport,
             };
             let failed = parser::OpenCodeEvent::PromptFailed {
-                message: "OpenCode exited before finishing this turn.".to_string(),
+                message: format!("{} exited before finishing this turn.", harness.label()),
             };
             for agent_event in mapper.map(failed) {
                 crate::session::ingest(&ingest, agent_event, &handles.app).await;
@@ -845,15 +882,17 @@ async fn read_stdout(
 
     crate::session::settle_dead_child(
         &handles.session_id,
-        OpenCode,
+        harness,
         &seq,
         &status,
         &queued,
-        "OpenCode stopped before the turn finished",
+        &format!("{} stopped before the turn finished", harness.label()),
         &handles.app,
     )
     .await;
-    service::settled();
+    if harness == OpenCode {
+        service::settled();
+    }
     Ok(())
 }
 
@@ -862,7 +901,7 @@ async fn read_stdout(
 /// Spawned off the read loop, which is what routes the answer. A title not
 /// written yet ("New session - <time>") leaves `titled` unset, so the next
 /// turn asks again. A name the reader typed wins over it in the store.
-async fn note_title(session: OpenCodeSession, cwd: String, session_id: String, app: Sink, titled: Arc<AtomicBool>) {
+async fn note_title(session: AcpSession, cwd: String, session_id: String, app: Sink, titled: Arc<AtomicBool>) {
     let Ok(list) = session.client.request("session/list", json!({"cwd": cwd})).await else {
         return;
     };
@@ -900,7 +939,7 @@ fn own_title(list: &Value, id: &str) -> Option<String> {
 
 /// The running prompt's answer, where `line` is it. Clears the id, so a Stop
 /// pressed after the answer names nothing.
-fn prompt_answer(session: &OpenCodeSession, line: &str) -> Option<parser::OpenCodeEvent> {
+fn prompt_answer(session: &AcpSession, line: &str) -> Option<parser::OpenCodeEvent> {
     let value: Value = serde_json::from_str(line).ok()?;
     if value.get("method").is_some() {
         return None;
@@ -917,7 +956,7 @@ fn prompt_answer(session: &OpenCodeSession, line: &str) -> Option<parser::OpenCo
         let message = error
             .get("message")
             .and_then(Value::as_str)
-            .unwrap_or("OpenCode could not run this prompt")
+            .unwrap_or("The agent could not run this prompt")
             .to_string();
         return Some(parser::OpenCodeEvent::PromptFailed { message });
     }
@@ -942,7 +981,7 @@ async fn answer_request(
     match method {
         "session/request_permission" => {
             if let Err(err) = raise_permission(handles, mapper, rpc_id, params) {
-                record_failure(OpenCode, &handles.session_id, "unsupported_request", &err.to_string(), line).await;
+                record_failure(handles.harness, &handles.session_id, "unsupported_request", &err.to_string(), line).await;
                 // ACP's `cancelled` is always a legal answer, and one that
                 // stalls nothing.
                 let _ = handles.client.respond(rpc_id, json!({"outcome": {"outcome": "cancelled"}}));
@@ -950,7 +989,7 @@ async fn answer_request(
         }
         "elicitation/create" => {
             if let Err(err) = raise_question(handles, mapper, rpc_id, &params) {
-                record_failure(OpenCode, &handles.session_id, "unsupported_request", &err.to_string(), line).await;
+                record_failure(handles.harness, &handles.session_id, "unsupported_request", &err.to_string(), line).await;
                 // `cancel` ends the form and the turn moves on.
                 let _ = handles.client.respond(rpc_id, json!({"action": "cancel"}));
             }
@@ -962,7 +1001,7 @@ async fn answer_request(
             let _ = handles.client.respond_err(rpc_id, -32601, "Dray does not write files for the agent.");
         }
         _ => {
-            record_failure(OpenCode, &handles.session_id, "unsupported_request", method, line).await;
+            record_failure(handles.harness, &handles.session_id, "unsupported_request", method, line).await;
             let _ = handles
                 .client
                 .respond_err(rpc_id, -32601, "This client cannot answer that request yet.");
@@ -982,7 +1021,7 @@ fn raise_permission(handles: &ReaderHandles, mapper: &mapper::Mapper, rpc_id: i6
     let request: parser::PermissionRequest = serde_json::from_value(params)?;
     let call = &request.tool_call;
     let choices: Vec<PermissionChoice> = request.options.clone();
-    let (pending, options) = acp::pending_for("opencode", &call.tool_call_id, call.kind.name(), &choices, rpc_id);
+    let (pending, options) = acp::pending_for(&handles.harness.wire_name(), &call.tool_call_id, call.kind.name(), &choices, rpc_id);
 
     let input = ask_input(call.raw_input.as_ref(), mapper.running_input(&call.tool_call_id));
     let path = ["filepath", "filePath", "file_path"]

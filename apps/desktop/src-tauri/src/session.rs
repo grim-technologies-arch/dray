@@ -266,6 +266,7 @@ pub async fn model_spec(harness: Harness, model: &ModelId) -> Result<Option<Mode
         Harness::Fx => crate::harness::fx::models::find(model).await,
         Harness::Grok => crate::harness::grok::models::find(model).await,
         Harness::OpenCode => crate::harness::opencode::models::find(model).await,
+        Harness::Antigravity => crate::harness::antigravity::find_model(model).await,
         Harness::Codex => crate::harness::codex::models::find(model).await,
         _ => Some(find_model(model).with_context(|| format!("unknown model {model}"))?),
     })
@@ -379,7 +380,7 @@ async fn move_agent(
     let remember = crate::bots::agent_joined(&item).await;
     // Codex, fx and OpenCode keep one thread id on the index, so they always
     // start fresh.
-    let resumed = item.other_agents.contains(&to) && !matches!(to, Harness::Codex | Harness::Fx | Harness::OpenCode);
+    let resumed = item.other_agents.contains(&to) && !matches!(to, Harness::Codex | Harness::Fx | Harness::OpenCode | Harness::Antigravity);
     let payload = AgentEventPayload::AgentSwitched { from: item.harness, to, resumed };
     let event = AgentEvent::mint(id.clone(), to, seq, None, None, payload);
     // The marker before the index: a marker whose agent the index never took
@@ -2708,9 +2709,9 @@ pub enum Transport {
     /// chose — grok honours `_meta.sessionId`, so there is no minted id to
     /// carry. See [`GrokSession`](crate::harness::grok::GrokSession).
     Grok(crate::harness::grok::GrokSession),
-    /// OpenCode's connection: ACP, addressed to the session OpenCode minted.
-    /// See [`OpenCodeSession`](crate::harness::opencode::OpenCodeSession).
-    OpenCode(crate::harness::opencode::OpenCodeSession),
+    /// ACP, addressed to the session id OpenCode or Antigravity minted.
+    /// See [`AcpSession`](crate::harness::opencode::AcpSession).
+    Acp(crate::harness::opencode::AcpSession),
 }
 
 impl Transport {
@@ -2734,7 +2735,7 @@ impl Transport {
     /// OpenCode is here for fx's reason: a second `session/prompt` is refused,
     /// and 1 has no interject. 2's `_session/steering` is [`Self::steers`].
     pub fn one_prompt_per_turn(&self) -> bool {
-        matches!(self, Transport::Fx(_) | Transport::OpenCode(_))
+        matches!(self, Transport::Fx(_) | Transport::Acp(_))
     }
 
     /// Whether a prompt sent mid-turn goes into the running turn rather than
@@ -2742,7 +2743,7 @@ impl Transport {
     pub fn steers(&self) -> bool {
         match self {
             Transport::Pi(_) | Transport::Grok(_) => true,
-            Transport::OpenCode(session) => session.steers,
+            Transport::Acp(session) => session.steers,
             _ => false,
         }
     }
@@ -2761,7 +2762,7 @@ impl Transport {
             Transport::Grok(session) => {
                 Some(crate::harness::grok::start_turn(session, text, images).await)
             }
-            Transport::OpenCode(session) => {
+            Transport::Acp(session) => {
                 Some(crate::harness::opencode::start_turn(session, text, images).await)
             }
             _ => None,
@@ -2777,7 +2778,7 @@ impl Transport {
     pub fn lines(&self) -> Result<&Arc<Mutex<ChildStdin>>> {
         match self {
             Transport::Lines(stdin) => Ok(stdin),
-            Transport::Rpc(_) | Transport::Pi(_) | Transport::Fx(_) | Transport::Grok(_) | Transport::OpenCode(_) => {
+            Transport::Rpc(_) | Transport::Pi(_) | Transport::Fx(_) | Transport::Grok(_) | Transport::Acp(_) => {
                 bail!("this control is not wired for this harness")
             }
         }
@@ -2964,14 +2965,15 @@ impl Session {
                 )
                 .await
             }
-            Harness::OpenCode => {
+            Harness::OpenCode | Harness::Antigravity => {
                 // No `-w`, so the tree is made before this. A fork's first send
                 // carries `fork_from`, and the spawn makes the copy.
                 if worktree_name.is_some() {
-                    bail!("OpenCode cannot create a worktree — it has to be made first");
+                    bail!("{} cannot create a worktree. Create the worktree first.", harness.label());
                 }
 
                 crate::harness::opencode::init(
+                    harness,
                     session_id,
                     model,
                     effort,
@@ -3290,8 +3292,12 @@ impl Session {
 
         // OpenCode drops effort on a model change and this sends it again, so
         // the effort arm after this compares against what the child is on.
-        if let Transport::OpenCode(session) = &self.stdin {
-            self.effort = crate::harness::opencode::set_model(session, model, self.effort).await?;
+        if let Transport::Acp(session) = &self.stdin {
+            if session.harness == Harness::Antigravity {
+                self.effort = crate::harness::antigravity::set_model(&session.client, &session.id, model).await?;
+            } else {
+                self.effort = crate::harness::opencode::set_model(session, model, self.effort).await?;
+            }
             self.model = model.id.clone();
             return Ok(());
         }
@@ -3382,9 +3388,13 @@ impl Session {
         }
 
         // OpenCode's `effort` option. `None` is OpenCode's own default.
-        if let Transport::OpenCode(session) = &self.stdin {
+        if let Transport::Acp(session) = &self.stdin {
             if let Some(effort) = effort {
-                crate::harness::opencode::set_effort(session, effort).await?;
+                if session.harness == Harness::Antigravity {
+                    crate::harness::antigravity::set_effort(&session.client, &session.id, effort).await?;
+                } else {
+                    crate::harness::opencode::set_effort(session, effort).await?;
+                }
             }
             self.effort = effort;
             return Ok(());
@@ -3451,7 +3461,7 @@ impl Session {
         }
 
         // The same notification; OpenCode aborts the running tool itself.
-        if let Transport::OpenCode(session) = &self.stdin {
+        if let Transport::Acp(session) = &self.stdin {
             return crate::harness::opencode::cancel(session);
         }
 
@@ -3508,6 +3518,14 @@ impl Session {
             crate::harness::fx::set_mode(session, mode).await?;
             self.permission_mode = mode;
             return Ok(());
+        }
+
+        if let Transport::Acp(session) = &self.stdin {
+            if session.harness == Harness::Antigravity {
+                crate::harness::antigravity::set_mode(&session.client, &session.id, mode).await?;
+                self.permission_mode = mode;
+                return Ok(());
+            }
         }
 
         // Both of Codex's halves ride the next `turn/start`: the approval
@@ -3597,7 +3615,7 @@ impl Session {
                 session.client.respond(*rpc_id, outcome)?;
             }
             // ACP's outcome envelope again, built by the button.
-            (Transport::OpenCode(session), Reply::Rpc(rpc_id)) => {
+            (Transport::Acp(session), Reply::Rpc(rpc_id)) => {
                 let outcome = chosen
                     .decision
                     .clone()
@@ -3688,7 +3706,7 @@ impl Session {
             }
             // OpenCode 2's `elicitation/create`: answers go back on the form's
             // own field keys, held on the entry when the card was raised.
-            (Transport::OpenCode(session), Reply::Rpc(rpc_id)) => {
+            (Transport::Acp(session), Reply::Rpc(rpc_id)) => {
                 let result = crate::harness::opencode::questions::answer(&pending.input, &answers);
                 session.client.respond(*rpc_id, result)?;
             }
@@ -3755,7 +3773,7 @@ impl Session {
 
         // OpenCode's language and MCP servers are its children, and would
         // outlive a kill of the parent alone.
-        if let Transport::OpenCode(_) = &self.stdin {
+        if let Transport::Acp(_) = &self.stdin {
             crate::harness::opencode::kill_tree(&mut self.child).await;
             return Ok(());
         }
@@ -4127,7 +4145,7 @@ async fn deliver_prompt(
     // "promptRequired", and the prompt opens the next turn instead: written
     // before the last turn's answer was read, it takes over the id that
     // closes the turn, so the two read as one.
-    if let (Transport::OpenCode(session), crate::harness::pi::Delivery::Steer) = (transport, delivery) {
+    if let (Transport::Acp(session), crate::harness::pi::Delivery::Steer) = (transport, delivery) {
         let injected = crate::harness::opencode::steer(session, &given, &prepared.images)
             .await
             .context(Undelivered)?;

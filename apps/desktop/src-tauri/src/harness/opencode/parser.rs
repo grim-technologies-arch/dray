@@ -73,6 +73,10 @@ pub enum OpenCodeUpdate {
         title: Option<String>,
         #[serde(default)]
         kind: ToolKind,
+        #[serde(default)]
+        status: Option<ToolStatus>,
+        #[serde(default)]
+        raw_input: Option<Value>,
     },
     #[serde(rename_all = "camelCase")]
     ToolCallUpdate {

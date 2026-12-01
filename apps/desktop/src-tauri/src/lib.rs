@@ -563,12 +563,10 @@ async fn list_models(sink: Sink, harness: Option<harness::Harness>) -> Vec<Model
     // harness still gets the list it always got.
     match harness.unwrap_or(harness::Harness::ClaudeCode) {
         harness::Harness::Pi => harness::pi::models::list().await,
-        harness::Harness::Fx => {
-            harness::fx::models::check_table(&sink).await;
-            harness::fx::models::list().await
-        }
+        harness::Harness::Fx => harness::fx::models::list().await,
         harness::Harness::Grok => harness::grok::models::list().await,
         harness::Harness::OpenCode => harness::opencode::models::list().await,
+        harness::Harness::Antigravity => harness::antigravity::models().await,
         harness::Harness::Codex => harness::codex::models::list().await,
         harness::Harness::ClaudeCode => harness::claude_code::models::list(&sink).await,
         other => models::models_for(other),
@@ -580,7 +578,7 @@ async fn list_models(sink: Sink, harness: Option<harness::Harness>) -> Vec<Model
 /// For the refresh a reader asks for by hand: they have just logged a provider
 /// in, and waiting out the freshness window would read as the list being wrong.
 #[cfg_attr(feature = "desktop", tauri::command)]
-async fn refresh_models() {
+async fn refresh_models(sink: Sink) {
     harness::pi::models::forget();
     // Not just `forget`: fx serves the subscription providers from static
     // tables, so dropping the cache alone would still answer from a table. A
@@ -590,8 +588,10 @@ async fn refresh_models() {
     // asks again.
     harness::grok::models::forget();
     harness::opencode::models::forget();
+    harness::antigravity::forget_models();
     harness::codex::models::forget();
     harness::claude_code::models::forget();
+    let _ = sink.emit("models_changed", ());
 }
 
 /// Switches fx's active provider, which is what its model list is drawn from.
@@ -684,6 +684,7 @@ async fn list_slash_commands(cwd: &str, harness: Harness) -> Result<Vec<SlashCom
         Harness::Grok => harness::grok::commands::list_commands(cwd).await?,
         // grok's shape: the wire's list, cached once a session opens.
         Harness::OpenCode => harness::opencode::commands::list_commands(cwd).await?,
+        Harness::Antigravity => harness::antigravity::commands(cwd),
         Harness::Other(_) => Vec::new(),
     })
 }

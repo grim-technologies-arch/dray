@@ -43,7 +43,6 @@ use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
 use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
-use crate::sink::Sink;
 
 /// How long a cached answer stands. Expires, because `fx provider` and
 /// `fx login` are things a reader does while Dray is open, and "restart the
@@ -59,51 +58,6 @@ static CACHE: LazyLock<ProbeCache<Vec<Model>>> = LazyLock::new(|| ProbeCache::ne
 /// runnable, so [`find`] reads the unfiltered list.
 pub async fn list() -> Vec<Model> {
     all().await.into_iter().filter(visible).collect()
-}
-
-/// Starts a background `fx models` where the next [`list`] would answer from
-/// [`known_models`], so a model a subscription ships after this build reaches
-/// the picker without a Dray release; `models_changed` makes the picker read
-/// again.
-///
-/// The table is cached before the probe, which is what stops a burst of reads
-/// spawning one probe each and what a failed probe — a signed-out grok, or
-/// fx's own `MalformedResponse` — leaves in place.
-pub async fn check_table(app: &Sink) {
-    let key = active_provider().await.unwrap_or_default();
-    if CACHE.peek(&key).is_some() {
-        return;
-    }
-    let Some(table) = known_models(&key) else {
-        return;
-    };
-    let table_ids: Vec<String> = table.iter().map(|m| m.arg.clone()).collect();
-    CACHE.insert(&key, table);
-    let app = app.clone();
-    tokio::spawn(async move {
-        let (sourced, models) = match probe().await {
-            Ok(answer) => answer,
-            Err(err) => return eprintln!("[fx models] {err:#}"),
-        };
-        // fx answers for whichever provider is active when it runs, and a
-        // switch away and back mid-probe reads the same settings either side,
-        // so the answer is judged by the provider its own rows name. Anything
-        // else — another provider's list, or an empty one — drops the table so
-        // the next read probes again, unless Refresh has already replaced it.
-        if sourced.as_deref() != Some(key.as_str()) || models.is_empty() {
-            let still_table = CACHE
-                .peek(&key)
-                .is_some_and(|cached| cached.iter().map(|m| &m.arg).eq(&table_ids));
-            if still_table {
-                CACHE.remove(&key);
-            }
-            return;
-        }
-        CACHE.insert(&key, models);
-        if let Err(err) = app.emit("models_changed", ()) {
-            eprintln!("[fx models_changed emit err] {err}");
-        }
-    });
 }
 
 /// Every model fx reports for its active provider, hidden rows included,
@@ -122,30 +76,15 @@ pub async fn check_table(app: &Sink) {
 async fn all() -> Vec<Model> {
     let key = active_provider().await.unwrap_or_default();
 
-    // A real probe already cached for this provider wins over the static table
-    // below — that is how [`refresh`] lets a changed subscription catalog reach
-    // the picker despite the tables. Fresh only; a stale entry falls through.
-    if let Some(fresh) = CACHE.peek(&key) {
-        return with_learned_ladders(fresh);
-    }
-
-    // The subscription providers serve a handful of models each, fixed and
-    // known, so the first read answers from a table with no probe — `fx models`
-    // costs ~2s of fx startup whatever it returns. gateway's list is discovered
-    // (247 and unbounded), so it alone is probed. The manual Refresh calls
-    // [`refresh`], which probes fx even for a table-backed provider and caches
-    // the answer above.
-    if let Some(models) = known_models(&key) {
-        return with_learned_ladders(models);
-    }
-
-    match probe_stable().await {
-        Some((provider, models)) => {
-            CACHE.insert(&provider, models.clone());
-            with_learned_ladders(models)
-        }
-        None => Vec::new(),
-    }
+    let models = CACHE
+        .get_or_probe(&key, || async {
+            let (provider, models) = probe_stable().await.context("could not read the fx model catalog")?;
+            anyhow::ensure!(provider == key, "the active fx provider changed");
+            Ok(models)
+        })
+        .await
+        .unwrap_or_else(|_| known_models(&key).unwrap_or_default());
+    with_learned_ladders(models)
 }
 
 /// Re-queries fx for the active provider and replaces its cached list, so the
@@ -178,12 +117,7 @@ async fn probe_stable() -> Option<(String, Vec<Model>)> {
     (before == after).then(|| (after.unwrap_or_default(), models))
 }
 
-/// The fixed model lists for the subscription providers, or `None` for one
-/// whose list must be discovered (gateway).
-///
-/// **A first draw, never the answer.** [`list`] probes fx behind it, so a model
-/// shipped after this build replaces the table within a read — the table only
-/// buys the first draw its two seconds back.
+/// Fallback model lists for subscription providers when fx cannot report its catalog.
 fn known_models(provider: &str) -> Option<Vec<Model>> {
     let ids: &[&str] = match provider {
         "codex" => &[

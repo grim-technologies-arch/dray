@@ -8,7 +8,7 @@ import { AGENT_LABELS, HARNESS_ORDER } from "@/lib/model";
 import { invoke, LOCAL } from "@/lib/transport";
 import type { AuthOption, Harness, IntegrationsView } from "@/types/events";
 
-export type SetupState = "checking" | "ready" | "signin" | "install" | "installing" | "signing" | "failed";
+export type SetupState = "checking" | "ready" | "signin" | "install" | "installing" | "signing" | "confirm-signin" | "failed";
 
 export type SetupRow = { harness: Harness; label: string; state: SetupState; error: string | null };
 
@@ -65,7 +65,12 @@ export function useAgentSetup(): AgentSetup {
     const first = options.find((o) => o.command);
     if (!first) return mark(harness, null);
     mark(harness, "signing");
-    await invoke("run_agent_login", { harness, provider: null, auth: first.id, cwd: "" }, LOCAL).catch(() => mark(harness, null));
+    try {
+      await invoke("run_agent_login", { harness, provider: null, auth: first.id, cwd: "" }, LOCAL);
+      if (harness === "antigravity") mark(harness, "confirm-signin");
+    } catch {
+      mark(harness, null);
+    }
   }, []);
 
   const rows = HARNESS_ORDER.map((harness): SetupRow => {
@@ -83,6 +88,7 @@ export function useAgentSetup(): AgentSetup {
     const row = rows.find((r) => r.harness === harness);
     if (!row) return;
     if (row.state === "signin" || row.state === "signing") void signIn(harness);
+    else if (row.state === "confirm-signin") mark(harness, "ready");
     else if (row.state === "failed" || (row.state === "install" && inTerminal.current.has(harness))) {
       inTerminal.current.add(harness);
       mark(harness, "install");

@@ -25,6 +25,8 @@ pub mod rpc;
 
 pub mod acp;
 
+pub mod antigravity;
+
 use serde::{Deserialize, Serialize};
 
 /// Reads `null` as the type's default, which `#[serde(default)]` alone will not:
@@ -355,7 +357,14 @@ mod capability_tests {
     /// change on a harness whose wire cannot carry it.
     #[test]
     fn only_harnesses_with_an_effort_request_apply_it_in_place() {
-        const IN_PLACE: [Harness; 5] = [Harness::Codex, Harness::Fx, Harness::Grok, Harness::Pi, Harness::OpenCode];
+        const IN_PLACE: [Harness; 6] = [
+            Harness::Codex,
+            Harness::Fx,
+            Harness::Grok,
+            Harness::Pi,
+            Harness::OpenCode,
+            Harness::Antigravity,
+        ];
 
         for harness in Harness::ALL {
             assert_eq!(
@@ -527,6 +536,7 @@ pub enum Harness {
     /// make it `open_code` in the generated TS.
     #[serde(rename = "opencode")]
     OpenCode,
+    Antigravity,
     /// A harness some other build named and this one has never heard of, with
     /// its spelling kept so a round trip does not lose it.
     ///
@@ -581,13 +591,14 @@ impl Harness {
     /// [`Harness::Other`] is deliberately absent: it is a value read off disk,
     /// never one to pick, so a picker or an availability read built from this
     /// cannot offer it.
-    pub const ALL: [Harness; 6] = [
+    pub const ALL: [Harness; 7] = [
         Harness::ClaudeCode,
         Harness::Codex,
         Harness::Pi,
         Harness::Fx,
         Harness::Grok,
         Harness::OpenCode,
+        Harness::Antigravity,
     ];
 
     /// How the wire spells it — what `dray new --harness` takes and what an
@@ -609,6 +620,7 @@ impl Harness {
             Harness::Fx => "fx".to_string(),
             Harness::Grok => "grok".to_string(),
             Harness::OpenCode => "opencode".to_string(),
+            Harness::Antigravity => "antigravity".to_string(),
             Harness::Other(name) => name.to_string(),
         }
     }
@@ -861,6 +873,16 @@ impl Harness {
                 forkable: true,
                 fork_needs_cli: true,
             },
+            Harness::Antigravity => Capabilities {
+                creates_own_worktree: false,
+                applies_model_in_place: true,
+                applies_effort_in_place: true,
+                applies_permission_in_place: true,
+                fast_mode: FastMode::Unsupported,
+                expands_at_mentions: false,
+                forkable: false,
+                fork_needs_cli: false,
+            },
             // A session some other build wrote and this one cannot run. `false`
             // throughout: the row still draws, so the reader can see the session
             // is there and read its transcript, and `names_a_cli` is what stops
@@ -889,6 +911,7 @@ impl Harness {
             // installer call it — `grok` alone is the chat assistant.
             Harness::Grok => "Grok Build",
             Harness::OpenCode => "OpenCode",
+            Harness::Antigravity => "Google Antigravity",
             // Its own spelling, the only thing known about it — and the honest
             // thing to put in a sentence, since the name a newer build wrote is
             // the one its reader will recognise.
@@ -922,6 +945,7 @@ impl Harness {
             // OpenCode 2's. `/install` is OpenCode 1's and stays 1's. Both
             // install to `~/.opencode/bin`, which `binpath` knows.
             Harness::OpenCode => "curl -fsSL https://opencode.ai/v2/install | bash",
+            Harness::Antigravity => "curl -fsSL https://antigravity.google/cli/install.sh | bash",
             // Empty, because there is nothing to install: the CLI is not what
             // is missing, this build is. A command guessed from the name would
             // be the one thing worse than no command.
@@ -940,6 +964,7 @@ impl Harness {
             Harness::Codex => "irm https://chatgpt.com/codex/install.ps1 | iex",
             Harness::Pi => "irm https://pi.dev/install.ps1 | iex",
             Harness::Grok => "irm https://x.ai/cli/install.ps1 | iex",
+            Harness::Antigravity => "irm https://antigravity.google/cli/install.ps1 | iex",
             Harness::Fx | Harness::OpenCode | Harness::Other(_) => "",
         }
     }
@@ -966,6 +991,7 @@ impl Harness {
             Harness::Fx => "https://fx.sh/docs/getting-started/installation",
             Harness::Grok => "https://docs.x.ai/build/quickstart",
             Harness::OpenCode => "https://opencode.ai/docs/",
+            Harness::Antigravity => "https://antigravity.google/docs/install?tab=cli",
             // Empty, so the notice draws no link rather than a wrong one: the
             // cure here is a newer Dray, not a CLI to install.
             Harness::Other(_) => "",
@@ -996,6 +1022,7 @@ impl Harness {
             Harness::Grok => "grok login",
             // Asks which provider, then for its key or a browser sign-in.
             Harness::OpenCode => "opencode auth login",
+            Harness::Antigravity => "agy acp --login",
             // Nothing to log in to, for the same reason there is nothing to
             // install: this build cannot name the CLI, let alone drive it.
             Harness::Other(_) => "",
@@ -1017,6 +1044,7 @@ impl Harness {
             Harness::Fx => &["login"],
             Harness::Grok => &["login"],
             Harness::OpenCode => &["auth", "login"],
+            Harness::Antigravity => &["acp", "--login"],
             Harness::Other(_) => &[],
         }
     }
@@ -1040,6 +1068,7 @@ impl Harness {
             // Per provider too, and the command asks which. A working Codex
             // login says nothing about fx: it keeps its own store.
             Harness::Fx | Harness::OpenCode => Some("and pick the provider it asks for"),
+            Harness::Antigravity => Some("Open the link printed in the terminal, then paste the sign-in code there."),
             Harness::ClaudeCode | Harness::Codex | Harness::Grok | Harness::Other(_) => None,
         }
     }

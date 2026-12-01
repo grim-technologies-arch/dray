@@ -2130,6 +2130,7 @@ fn stance_on(harness: Harness, mode: ApprovalPolicy) -> ApprovalPolicy {
         (Harness::Grok, A::DontAsk) => A::BypassPermissions,
         // opencode.rs runs `dontAsk` as Auto; Plan is the `plan` agent.
         (Harness::OpenCode, A::DontAsk) => A::Auto,
+        (Harness::Antigravity, A::BypassPermissions | A::DontAsk) => A::Manual,
         _ => mode,
     }
 }
@@ -2143,6 +2144,7 @@ async fn lists_models(harness: Harness) -> bool {
         Harness::Fx => !fx::models::list().await.is_empty(),
         Harness::Grok => !grok::models::list().await.is_empty(),
         Harness::OpenCode => !opencode::models::list().await.is_empty(),
+        Harness::Antigravity => !crate::harness::antigravity::models().await.is_empty(),
         Harness::Codex => !codex::models::list().await.is_empty(),
         _ => true,
     }
